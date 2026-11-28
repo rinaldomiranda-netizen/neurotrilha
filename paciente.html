@@ -296,6 +296,55 @@ function tocarAgora(texto, preambulo) {
     }
   } catch (e) { naVozDoAparelho(); }
 }
+// 28/11/2026 (pedido do Rinaldo): a informação só vem DEPOIS que a voz termina de explicar.
+// Antes os números/palavras começavam num tempo fixo e a explicação ainda estava falando: a voz cortava os números.
+function depoisDaVoz(item, fazer, folga) {
+  // limite de segurança pelo tamanho da frase (a voz do aparelho às vezes não avisa que terminou): nunca trava a tarefa
+  let t0 = Date.now(), vista = atual, limite = 0;
+  const medir = () => { limite = 2500 + ((vista && vista.texto) || "").length * 110 + fila.reduce((s, f) => s + 2500 + f.texto.length * 110, 0); };
+  medir();
+  (function ver() {
+    if (itemAtual !== item) return;
+    if (atual && atual !== vista) { vista = atual; t0 = Date.now(); medir(); }  // começou a frase seguinte (ex.: depois do "Vamos começar!")
+    if ((atual || falando()) && Date.now() - t0 < Math.min(25000, limite)) { setTimeout(ver, 120); return; }
+    setTimeout(() => { if (itemAtual === item) fazer(); }, folga == null ? 700 : folga);
+  })();
+}
+// fala uma sequência (números ou palavras) uma por uma: cada uma só começa depois que a anterior terminou
+function falarSequencia(item, textos, passoMs, cadaUma, fim) {
+  let i = 0;
+  depoisDaVoz(item, function proximo() {
+    if (itemAtual !== item) return;
+    if (i >= textos.length) { fim(); return; }
+    const t = Date.now(); falar(textos[i]); cadaUma(i); i++;
+    depoisDaVoz(item, () => setTimeout(proximo, Math.max(0, passoMs - (Date.now() - t))), 150);
+  });
+}
+// botão "Ouvir": nas tarefas de escutar, repete a explicação E a sequência inteira (não só a explicação)
+function ouvirDeNovo() {
+  if (!itemAtual) return;
+  if (itemAtual.repetir) itemAtual.repetir(); else falar(itemAtual.fala);
+}
+// 28/11/2026 (pedido do Rinaldo): no computador, tarefas com muitas figuras (busca 5x5, matriz com 8 respostas)
+// passavam da tela em cima e embaixo. Se a tarefa não couber, ela é reduzida por igual até caber; se já cabe (tablet), nada muda.
+function caber() {
+  const p = $("palco"); if (!p) return;
+  const filhos = [...p.children];
+  filhos.forEach((f) => { f.style.zoom = ""; });
+  const cs = getComputedStyle(p), gap = parseFloat(cs.rowGap) || 0;
+  const livreH = p.clientHeight - (parseFloat(cs.paddingTop) || 0) - (parseFloat(cs.paddingBottom) || 0);
+  const livreW = p.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
+  const vis = filhos.filter((f) => f.offsetHeight > 0);
+  if (!vis.length) return;
+  const altura = vis.reduce((s, f) => s + f.offsetHeight, 0) + gap * (vis.length - 1);
+  const largura = Math.max.apply(null, vis.map((f) => Math.max(f.offsetWidth, f.scrollWidth)));
+  const fator = Math.min(1, livreH / altura, livreW / largura);
+  if (fator < 0.995) { const z = Math.max(0.4, fator * 0.97); vis.forEach((f) => { f.style.zoom = z; }); }
+}
+let caberPedido = false;
+function caberDepois() { if (caberPedido) return; caberPedido = true; requestAnimationFrame(() => { caberPedido = false; caber(); }); }
+new MutationObserver(caberDepois).observe(document.getElementById("palco"), { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
+addEventListener("resize", caberDepois);
 function mostrarTela(id) { ["tela-inicio", "tela-pausa", "tela-fim", "tela-area", "tela-estacao", "tela-erro"].forEach((t) => $(t).classList.toggle("hidden", t !== id)); }
 
 // Queda de internet: o tablet não troca de tela nem perde a resposta; mostra um aviso calmo e tenta de novo sozinho.
@@ -314,7 +363,7 @@ function aplicar(s) {
   estado = s;
   $("ola").textContent = s.nome ? "Olá, " + s.nome + "!" : "Olá!";
   desenharEstrelas(s);
-  if (s.falar !== falarVisto) { const mudou = falarVisto !== 0 || s.falar > 0; falarVisto = s.falar; if (mudou && itemAtual) falar(itemAtual.fala); }
+  if (s.falar !== falarVisto) { const mudou = falarVisto !== 0 || s.falar > 0; falarVisto = s.falar; if (mudou && itemAtual) ouvirDeNovo(); }
   if (s.status === "concluida" || s.status === "encerrada") {
     // fim: fala uma vez só e para de consultar o servidor (antes repetia a fala a cada segundo e "travava")
     if (!terminou) { terminou = true; clearInterval(vigia); if (ESTACAO) setTimeout(voltarParaCodigo, 15000); clearTimeout(timerLimite); itemAtual = null; $("fim-titulo").textContent = s.nome ? "Terminamos, " + s.nome + "!" : "Terminamos!"; mostrarTela("tela-fim"); falar("Terminamos! Muito obrigado."); }
@@ -391,7 +440,7 @@ function desenhar(item) {
 function animarCorsi(item) {
   const cel = [...document.querySelectorAll("#corsi button")], seq = item.sequencia, passo = item.passoMs || 900;
   let i = 0; const resposta = [];
-  setTimeout(function acende() {
+  depoisDaVoz(item, function acende() {
     if (itemAtual !== item) return;
     if (i > 0) cel[seq[i - 1]].classList.remove("aceso");
     if (i < seq.length) { cel[seq[i]].classList.add("aceso"); i++; setTimeout(acende, passo); return; }
@@ -400,7 +449,7 @@ function animarCorsi(item) {
       if (enviando) return; const k = Number(b.dataset.cel); resposta.push(k); b.classList.add("tocado"); setTimeout(() => b.classList.remove("tocado"), 350);
       if (resposta.length === seq.length) { $("corsi").classList.add("bloqueado"); responder(resposta.slice()); }
     }));
-  }, 1600);
+  }, 600);  // os quadrados só acendem depois que a voz termina a explicação
 }
 
 // ------------------------------------------------------------ tarefas novas
@@ -417,19 +466,27 @@ function mostrarGonogo(item) {
 const NOMES_NUM = ["zero", "um", "dois", "três", "quatro", "cinco", "seis", "sete", "oito", "nove"];
 function tocarDigitos(item) {
   const seq = item.sequencia, digitado = [];
-  let i = 0;
-  setTimeout(function proximo() {
-    if (itemAtual !== item) return;
-    if (i < seq.length) { falar(NOMES_NUM[seq[i]]); $("digitado").textContent = "•".repeat(i + 1); i++; setTimeout(proximo, item.passoMs || 1000); return; }
+  let tocando = false, ligado = false;
+  function tocar() {
+    tocando = true; digitado.length = 0;
+    $("teclado").classList.add("hidden"); $("dig-aviso").textContent = "👂 Ouça com atenção"; $("digitado").textContent = "";
+    falarSequencia(item, seq.map((n) => NOMES_NUM[n]), item.passoMs || 1000, (i) => { $("digitado").textContent = "•".repeat(i + 1); }, suaVez);
+  }
+  function suaVez() {
+    tocando = false;
     $("digitado").textContent = ""; $("dig-aviso").textContent = item.inverso ? "👆 Agora de trás para frente!" : "👆 Agora você!";
     falar(item.inverso ? "Agora de trás para frente!" : "Agora você!"); $("teclado").classList.remove("hidden"); inicio = performance.now();
+    if (ligado) return; ligado = true;
     document.querySelectorAll("#teclado [data-dig]").forEach((b) => b.addEventListener("click", () => {
-      if (enviando) return;
+      if (enviando || tocando) return;
       if (b.dataset.dig === "x") digitado.pop(); else digitado.push(Number(b.dataset.dig));
       $("digitado").textContent = digitado.join(" ");
       if (digitado.length === seq.length) responder(digitado.slice());
     }));
-  }, 3600);
+  }
+  // "Ouvir": explicação + todos os números de novo
+  item.repetir = () => { if (tocando || enviando) return; falar(item.fala); tocar(); };
+  tocar();
 }
 function montarTorre(item) {
   let estado = item.inicio.map((p) => p.slice()), sel = null;
@@ -479,11 +536,11 @@ function mostrarReconhecer(item) {
   }
   if (!item.mostrar || !item.mostrar.length) return grade();
   let i = 0; caixa.classList.remove("hidden");
-  setTimeout(function proxima() {
+  depoisDaVoz(item, function proxima() {
     if (itemAtual !== item) return;
     if (i < item.mostrar.length) { caixa.innerHTML = M.svg(item.mostrar[i]); i++; setTimeout(proxima, item.mostrarMs || 1400); return; }
     caixa.innerHTML = ""; falar("Agora toque nas figuras que você viu."); grade();
-  }, 2600);
+  }, 700);  // as figuras só aparecem depois que a voz termina a explicação
 }
 // ------------------------------------------------------------ tarefas da ampliação (30/10/2026)
 let timerContagem = null;
@@ -504,13 +561,19 @@ const NOVOS = {
   lista(item) {
     $("palco").innerHTML = '<div class="falar"><div class="icone">👂</div><div class="rotulo" id="lista-aviso">Escute com atenção</div></div>';
     falar(item.fala); ultimaFala = item.fala;
-    let i = 0;
-    setTimeout(function prox() {
-      if (itemAtual !== item) return;
-      if (i < item.lista.length) { falar(item.lista[i]); $("lista-aviso").textContent = "🔊 " + "•".repeat(i + 1); i++; setTimeout(prox, 1700); return; }
-      $("palco").innerHTML = '<div class="falar"><div class="icone">🗣️</div><div class="rotulo">Agora diga as palavras que você lembra!</div></div>';
-      falar("Agora diga as palavras que você lembra!");
-    }, item.ensaio === 1 ? 9500 : 6000);
+    let tocando = false;
+    function tocar() {
+      tocando = true;
+      $("palco").innerHTML = '<div class="falar"><div class="icone">👂</div><div class="rotulo" id="lista-aviso">Escute com atenção</div></div>';
+      falarSequencia(item, item.lista, 1700, (i) => { $("lista-aviso").textContent = "🔊 " + "•".repeat(i + 1); }, () => {
+        tocando = false;
+        $("palco").innerHTML = '<div class="falar"><div class="icone">🗣️</div><div class="rotulo">Agora diga as palavras que você lembra!</div></div>';
+        falar("Agora diga as palavras que você lembra!");
+      });
+    }
+    // "Ouvir": explicação + todas as palavras de novo
+    item.repetir = () => { if (tocando) return; falar(item.fala); tocar(); };
+    tocar();
   },
   // falar em voz alta (fluência em 1 minuto, orientação, lembrar no fim): o avaliador anota
   falar(item) {
@@ -608,9 +671,9 @@ function mostrarRetorno(texto, ok) { const el = $("retorno"); el.textContent = t
 document.addEventListener("click", (ev) => {
   const op = ev.target.closest("[data-op]");
   if (op && !enviando) { op.classList.add("marcada"); responder(op.dataset.op); return; }
-  if (ev.target.closest("[data-ouvir]") && itemAtual) falar(itemAtual.fala);
+  if (ev.target.closest("[data-ouvir]") && itemAtual) ouvirDeNovo();
 });
-$("ouvir").addEventListener("click", () => { if (itemAtual) falar(itemAtual.fala); });
+$("ouvir").addEventListener("click", ouvirDeNovo);
 $("comecar").addEventListener("click", () => { comecou = true; falar("Vamos começar!", true); versaoMostrada = 0; mostrarTela(null); if (estado) aplicar(estado); });
 // ------------------------------------------------------------ modo tablet (pareado por código)
 let chaveEstacao = null, ultimoToken = "";
